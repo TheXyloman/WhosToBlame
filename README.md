@@ -2,6 +2,8 @@
 
 One clean dashboard for checking the live public status of the services your team depends on.
 
+Try the hosted version at [whostoblame.uk](https://whostoblame.uk).
+
 <p align="center">
   <img src="Icons/web/icon-192.png" alt="Who's To Blame icon" width="96" height="96">
   <br>
@@ -29,6 +31,13 @@ One clean dashboard for checking the live public status of the services your tea
 - Cisco Meraki
 - Microsoft 365 public status
 - Kaseya
+- AWS
+- N-able
+- Halo Service Solutions
+- Cloudflare
+- OpenAI
+- Claude
+- MSPbots
 
 ## Requirements
 
@@ -68,6 +77,9 @@ Supported adapter types:
 - `rewst`: Cronitor-style status page parsing from embedded `__NEXT_DATA__`
 - `google`: Google Workspace public dashboard parsing
 - `microsoft`: Microsoft public cloud status endpoint
+- `uptime_com`: Uptime.com public dashboard endpoints
+- `uptimerobot`: UptimeRobot public status pages
+- `aws_health`: AWS Health public current events endpoint
 
 To add your own service:
 

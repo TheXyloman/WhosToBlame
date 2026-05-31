@@ -8,6 +8,7 @@
         activeId: null,
         activeTab: "overview",
         search: "",
+        attentionOnly: false,
         loading: false,
         timer: null,
         lastFocused: null
@@ -23,9 +24,12 @@
         els.providerCount = document.getElementById("providerCount");
         els.incidentCount = document.getElementById("incidentCount");
         els.issueCount = document.getElementById("issueCount");
+        els.incidentSummaryButton = document.getElementById("incidentSummaryButton");
+        els.attentionSummaryButton = document.getElementById("attentionSummaryButton");
         els.lastRefresh = document.getElementById("lastRefresh");
         els.refreshButton = document.getElementById("refreshButton");
         els.serviceSearch = document.getElementById("serviceSearch");
+        els.clearAttentionFilter = document.getElementById("clearAttentionFilter");
         els.loadingState = document.getElementById("loadingState");
         els.serviceGrid = document.getElementById("serviceGrid");
         els.emptyState = document.getElementById("emptyState");
@@ -35,6 +39,10 @@
         els.modalStatus = document.getElementById("modalStatus");
         els.modalExternalLink = document.getElementById("modalExternalLink");
         els.modalBody = document.getElementById("modalBody");
+        els.incidentsOverlay = document.getElementById("incidentsOverlay");
+        els.incidentsModalClose = document.getElementById("incidentsModalClose");
+        els.incidentsModalTitle = document.getElementById("incidentsModalTitle");
+        els.incidentsModalBody = document.getElementById("incidentsModalBody");
         els.tabs = Array.prototype.slice.call(document.querySelectorAll(".tab-button"));
 
         bindEvents();
@@ -54,6 +62,21 @@
             renderCards();
         });
 
+        els.incidentSummaryButton.addEventListener("click", openIncidentsModal);
+
+        els.attentionSummaryButton.addEventListener("click", function () {
+            state.attentionOnly = !state.attentionOnly;
+            renderSummary();
+            renderCards();
+        });
+
+        els.clearAttentionFilter.addEventListener("click", function () {
+            state.attentionOnly = false;
+            renderSummary();
+            renderCards();
+            els.attentionSummaryButton.focus();
+        });
+
         els.serviceGrid.addEventListener("click", function (event) {
             var card = event.target.closest(".service-card");
             if (card) {
@@ -62,9 +85,15 @@
         });
 
         els.modalClose.addEventListener("click", closeModal);
+        els.incidentsModalClose.addEventListener("click", closeIncidentsModal);
         els.modalOverlay.addEventListener("click", function (event) {
             if (event.target === els.modalOverlay) {
                 closeModal();
+            }
+        });
+        els.incidentsOverlay.addEventListener("click", function (event) {
+            if (event.target === els.incidentsOverlay) {
+                closeIncidentsModal();
             }
         });
 
@@ -75,15 +104,20 @@
         });
 
         document.addEventListener("keydown", function (event) {
-            if (els.modalOverlay.hidden) {
+            var activeOverlay = getActiveOverlay();
+            if (!activeOverlay) {
                 return;
             }
             if (event.key === "Escape") {
-                closeModal();
+                if (activeOverlay === els.incidentsOverlay) {
+                    closeIncidentsModal();
+                } else {
+                    closeModal();
+                }
                 return;
             }
             if (event.key === "Tab") {
-                trapFocus(event);
+                trapFocus(event, activeOverlay);
             }
         });
     }
@@ -113,6 +147,9 @@
                 if (state.activeId) {
                     renderModal();
                 }
+                if (!els.incidentsOverlay.hidden) {
+                    renderIncidentsModal();
+                }
             })
             .catch(function (error) {
                 renderFetchError(error);
@@ -140,15 +177,18 @@
         var incidents = sumBy(providers, function (provider) {
             return arrayLength(provider.incidents);
         });
-        var attention = providers.filter(function (provider) {
-            return Number(provider.severity || 0) > 0 || provider.source_health === "error";
-        }).length;
+        var attention = providers.filter(providerNeedsAttention).length;
 
         els.summaryTitle.textContent = summaryTitle(status, summary.status_label);
         els.summaryMessage.textContent = summary.message || "Current service health is unavailable.";
         els.providerCount.textContent = providers.length;
         els.incidentCount.textContent = incidents;
         els.issueCount.textContent = attention;
+        els.incidentSummaryButton.setAttribute("aria-label", "Open incident shortlist for " + incidents + (incidents === 1 ? " incident" : " incidents"));
+        els.attentionSummaryButton.classList.toggle("is-active", state.attentionOnly);
+        els.attentionSummaryButton.setAttribute("aria-pressed", state.attentionOnly ? "true" : "false");
+        els.attentionSummaryButton.setAttribute("aria-label", (state.attentionOnly ? "Clear" : "Apply") + " attention filter for " + attention + (attention === 1 ? " service" : " services"));
+        els.clearAttentionFilter.hidden = !state.attentionOnly;
         els.lastRefresh.textContent = state.payload && state.payload.generated_at
             ? "Updated " + formatRelative(state.payload.generated_at)
             : "Not checked yet";
@@ -167,6 +207,9 @@
     function renderCards() {
         var query = state.search.trim().toLowerCase();
         var providers = state.providers.filter(function (provider) {
+            if (state.attentionOnly && !providerNeedsAttention(provider)) {
+                return false;
+            }
             if (!query) {
                 return true;
             }
@@ -179,6 +222,9 @@
         });
 
         els.emptyState.hidden = providers.length !== 0;
+        els.emptyState.textContent = state.attentionOnly
+            ? "No services needing attention match the current filter."
+            : "No services match the current filter.";
         els.serviceGrid.innerHTML = providers.map(renderCard).join("");
     }
 
@@ -220,6 +266,7 @@
             return;
         }
 
+        closeIncidentsModal(false);
         state.activeId = id;
         state.activeTab = "overview";
         state.lastFocused = document.activeElement;
@@ -234,10 +281,52 @@
     function closeModal() {
         state.activeId = null;
         els.modalOverlay.hidden = true;
-        document.body.classList.remove("modal-open");
+        updateModalOpenState();
         if (state.lastFocused && typeof state.lastFocused.focus === "function") {
             state.lastFocused.focus();
         }
+    }
+
+    function openIncidentsModal() {
+        closeModalWithoutFocus();
+        state.lastFocused = document.activeElement;
+        els.incidentsOverlay.hidden = false;
+        document.body.classList.add("modal-open");
+        renderIncidentsModal();
+        window.requestAnimationFrame(function () {
+            els.incidentsModalClose.focus();
+        });
+    }
+
+    function closeIncidentsModal(restoreFocus) {
+        if (restoreFocus === undefined) {
+            restoreFocus = true;
+        }
+        els.incidentsOverlay.hidden = true;
+        updateModalOpenState();
+        if (restoreFocus && state.lastFocused && typeof state.lastFocused.focus === "function") {
+            state.lastFocused.focus();
+        }
+    }
+
+    function closeModalWithoutFocus() {
+        state.activeId = null;
+        els.modalOverlay.hidden = true;
+        updateModalOpenState();
+    }
+
+    function updateModalOpenState() {
+        document.body.classList.toggle("modal-open", !els.modalOverlay.hidden || !els.incidentsOverlay.hidden);
+    }
+
+    function getActiveOverlay() {
+        if (!els.incidentsOverlay.hidden) {
+            return els.incidentsOverlay;
+        }
+        if (!els.modalOverlay.hidden) {
+            return els.modalOverlay;
+        }
+        return null;
     }
 
     function setActiveTab(tab) {
@@ -375,6 +464,76 @@
         ].join("");
     }
 
+    function renderIncidentsModal() {
+        var providers = attentionProviders();
+        var issueCount = sumBy(providers, function (provider) {
+            return providerIssuePoints(provider).length;
+        });
+
+        els.incidentsModalTitle.textContent = providers.length
+            ? providers.length + (providers.length === 1 ? " service needs attention" : " services need attention")
+            : "Incident shortlist";
+
+        if (!providers.length) {
+            els.incidentsModalBody.innerHTML = '<p class="muted-empty">No services currently need attention.</p>';
+            return;
+        }
+
+        els.incidentsModalBody.innerHTML = [
+            '<div class="attention-summary-row">',
+            '  <span>' + issueCount + (issueCount === 1 ? " reported item" : " reported items") + '</span>',
+            '  <span>' + sumBy(providers, function (provider) { return arrayLength(provider.incidents); }) + ' active incidents</span>',
+            '</div>',
+            '<div class="attention-accordion-list">',
+            providers.map(renderIncidentAccordion).join(""),
+            '</div>'
+        ].join("");
+    }
+
+    function renderIncidentAccordion(provider, index) {
+        var status = provider.status || "unknown";
+        var issues = providerIssuePoints(provider);
+        var visibleIssues = issues.slice(0, 10);
+        var hiddenCount = issues.length - visibleIssues.length;
+
+        return [
+            '<details class="attention-accordion ' + statusClass(status) + '">',
+            '  <summary>',
+            '    <span class="accordion-service">',
+            '      <strong>' + escapeHtml(provider.name || "Unnamed service") + '</strong>',
+            '      <small>' + issues.length + (issues.length === 1 ? " reported item" : " reported items") + '</small>',
+            '    </span>',
+            '    <span class="status-badge ' + statusClass(status) + '">' + escapeHtml(provider.status_label || "Unknown") + '</span>',
+            '  </summary>',
+            '  <div class="accordion-body">',
+            visibleIssues.length ? '<ul class="issue-list">' + visibleIssues.map(renderIssuePoint).join("") + '</ul>' : '<p class="muted-empty">No incident details were published by this source.</p>',
+            hiddenCount > 0 ? '<p class="more-issues">+' + hiddenCount + ' more reported ' + (hiddenCount === 1 ? 'item' : 'items') + '</p>' : "",
+            '  </div>',
+            '</details>'
+        ].join("");
+    }
+
+    function renderIssuePoint(issue) {
+        var status = issue.status || "unknown";
+        var meta = Array.isArray(issue.meta) ? issue.meta : [];
+        return [
+            '<li class="issue-point ' + statusClass(status) + '">',
+            '  <div class="issue-point-header">',
+            '    <div>',
+            '      <span class="issue-type">' + escapeHtml(issue.type || "Issue") + '</span>',
+            '      <h3>' + escapeHtml(issue.title || "Reported issue") + '</h3>',
+            meta.length ? '      <div class="sub-meta">' + meta.map(function (value) {
+                return '<span>' + escapeHtml(value) + '</span>';
+            }).join("") + '</div>' : "",
+            '    </div>',
+            '    <span class="status-badge ' + statusClass(status) + '">' + escapeHtml(issue.statusLabel || statusLabel(status)) + '</span>',
+            '  </div>',
+            issue.body ? '  <p>' + escapeHtml(issue.body) + '</p>' : "",
+            issue.url ? '  <div class="sub-meta"><a href="' + escapeAttribute(issue.url) + '" target="_blank" rel="noopener noreferrer">Open event</a></div>' : "",
+            '</li>'
+        ].join("");
+    }
+
     function renderEventItem(item) {
         var status = String(item.impact || "").toLowerCase() === "maintenance" ? "maintenance" : statusFromSeverity(item.severity);
         var meta = [];
@@ -440,8 +599,8 @@
         ].join("");
     }
 
-    function trapFocus(event) {
-        var focusable = Array.prototype.slice.call(els.modalOverlay.querySelectorAll('a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'));
+    function trapFocus(event, overlay) {
+        var focusable = Array.prototype.slice.call(overlay.querySelectorAll('a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'));
         if (!focusable.length) {
             return;
         }
@@ -479,6 +638,139 @@
         return null;
     }
 
+    function providerNeedsAttention(provider) {
+        return Number(provider.severity || 0) > 0 || provider.source_health === "error";
+    }
+
+    function attentionProviders() {
+        return state.providers.filter(providerNeedsAttention).sort(compareStatusThenName);
+    }
+
+    function providerIssuePoints(provider) {
+        var issues = [];
+        var sourceHealth = provider.source_health || "unknown";
+
+        if (sourceHealth !== "live") {
+            issues.push({
+                type: "Source",
+                title: sourceHealth === "error" ? "Status source unavailable" : "Status source " + sourceHealth,
+                status: sourceHealth === "error" ? "unknown" : "informational",
+                statusLabel: titleCase(sourceHealth),
+                severity: sourceHealth === "error" ? 5 : 1,
+                body: provider.source_error || "",
+                meta: provider.last_checked ? ["Checked " + formatDate(provider.last_checked)] : [],
+                url: provider.url || ""
+            });
+        }
+
+        (Array.isArray(provider.incidents) ? provider.incidents : []).forEach(function (item) {
+            var status = statusFromSeverity(item.severity);
+            issues.push({
+                type: "Incident",
+                title: item.name || "Incident",
+                status: status,
+                statusLabel: item.status || item.impact || statusLabel(status),
+                severity: Number(item.severity || severityValue(status)),
+                body: item.body || "",
+                meta: eventMeta(item),
+                url: item.url || ""
+            });
+        });
+
+        (Array.isArray(provider.maintenance) ? provider.maintenance : []).forEach(function (item) {
+            if (Number(item.severity || 0) <= 0) {
+                return;
+            }
+            issues.push({
+                type: "Maintenance",
+                title: item.name || "Maintenance",
+                status: "maintenance",
+                statusLabel: item.status || "Maintenance",
+                severity: Number(item.severity || 1),
+                body: item.body || "",
+                meta: eventMeta(item),
+                url: item.url || ""
+            });
+        });
+
+        (Array.isArray(provider.components) ? provider.components : []).forEach(function (component) {
+            collectComponentIssues(component, issues, null);
+        });
+
+        if (!issues.length && providerNeedsAttention(provider)) {
+            issues.push({
+                type: "Status",
+                title: provider.status_label || "Service needs attention",
+                status: provider.status || "unknown",
+                statusLabel: provider.status_label || "Unknown",
+                severity: Number(provider.severity || severityValue(provider.status)),
+                body: provider.description || "",
+                meta: provider.last_updated ? ["Updated " + formatDate(provider.last_updated)] : [],
+                url: provider.url || ""
+            });
+        }
+
+        issues.sort(compareIssuePoints);
+        return issues;
+    }
+
+    function collectComponentIssues(component, issues, parentName) {
+        var status = component.status || "unknown";
+        var severity = Number(component.severity || severityValue(status));
+        var children = Array.isArray(component.children) ? component.children : [];
+        var name = parentName ? parentName + " / " + (component.name || "Component") : (component.name || "Component");
+
+        if (severity > 0) {
+            issues.push({
+                type: "Component",
+                title: name,
+                status: status,
+                statusLabel: component.status_label || statusLabel(status),
+                severity: severity,
+                body: component.description || "",
+                meta: componentMeta(component),
+                url: ""
+            });
+        }
+
+        children.forEach(function (child) {
+            collectComponentIssues(child, issues, component.name || parentName);
+        });
+    }
+
+    function eventMeta(item) {
+        var meta = [];
+        var components = Array.isArray(item.components) ? item.components : [];
+        var locations = Array.isArray(item.locations) ? item.locations : [];
+        if (item.started_at) {
+            meta.push("Started " + formatDate(item.started_at));
+        }
+        if (item.ends_at) {
+            meta.push("Ends " + formatDate(item.ends_at));
+        }
+        if (item.updated_at) {
+            meta.push("Updated " + formatDate(item.updated_at));
+        }
+        if (components.length) {
+            meta.push("Components: " + components.join(", "));
+        }
+        if (locations.length) {
+            meta.push("Locations: " + locations.join(", "));
+        }
+        return meta;
+    }
+
+    function componentMeta(component) {
+        var meta = [];
+        if (component.group) {
+            meta.push("Group: " + component.group);
+        }
+        if (component.updated_at) {
+            meta.push("Updated " + formatDate(component.updated_at));
+        }
+        return meta;
+    }
+
     function arrayLength(value) {
         return Array.isArray(value) ? value.length : 0;
     }
@@ -505,6 +797,14 @@
         return dateValue(b.updated_at || b.started_at) - dateValue(a.updated_at || a.started_at);
     }
 
+    function compareIssuePoints(a, b) {
+        var severityDiff = Number(b.severity || 0) - Number(a.severity || 0);
+        if (severityDiff !== 0) {
+            return severityDiff;
+        }
+        return String(a.title || "").localeCompare(String(b.title || ""));
+    }
+
     function statusFromSeverity(severity) {
         severity = Number(severity || 0);
         if (severity >= 5) {
@@ -523,6 +823,18 @@
             return "informational";
         }
         return "operational";
+    }
+
+    function severityValue(status) {
+        return {
+            operational: 0,
+            informational: 1,
+            maintenance: 1,
+            degraded: 2,
+            partial_outage: 3,
+            major_outage: 4,
+            unknown: 5
+        }[status] || 0;
     }
 
     function statusLabel(status) {

@@ -144,12 +144,48 @@ function provider_definitions(): array
 {
     return [
         [
+            'id' => 'aws',
+            'name' => 'AWS',
+            'description' => 'AWS public service health across global and regional services.',
+            'type' => 'aws_health',
+            'url' => 'https://health.aws.amazon.com/health/status',
+            'api_url' => 'https://health.aws.amazon.com/public/currentevents',
+            'iframe_allowed' => false,
+        ],
+        [
+            'id' => 'claude',
+            'name' => 'Claude',
+            'description' => 'Claude.ai, Anthropic Console, API, Claude Code, and related service status.',
+            'type' => 'statuspage',
+            'url' => 'https://status.claude.com/',
+            'api_base' => 'https://status.claude.com',
+            'iframe_allowed' => true,
+        ],
+        [
+            'id' => 'cloudflare',
+            'name' => 'Cloudflare',
+            'description' => 'Cloudflare network, dashboard, API, security, and developer platform status.',
+            'type' => 'statuspage',
+            'url' => 'https://www.cloudflarestatus.com/',
+            'api_base' => 'https://www.cloudflarestatus.com',
+            'iframe_allowed' => true,
+        ],
+        [
             'id' => 'connectsecure',
             'name' => 'ConnectSecure',
             'description' => 'ConnectSecure platform and regional pod health.',
             'type' => 'instatus',
             'url' => 'https://status.myconnectsecure.com/',
             'api_base' => 'https://connectsecure.instatus.com',
+            'iframe_allowed' => true,
+        ],
+        [
+            'id' => 'halo',
+            'name' => 'Halo Service Solutions',
+            'description' => 'Halo core application, email processing, integrations, reporting, automations, chat, and trials status.',
+            'type' => 'statusio',
+            'url' => 'https://status.haloservicesolutions.com/',
+            'page_id' => '63ef45da7ee94905308a1a4a',
             'iframe_allowed' => true,
         ],
         [
@@ -205,12 +241,39 @@ function provider_definitions(): array
             'iframe_allowed' => false,
         ],
         [
+            'id' => 'mspbots',
+            'name' => 'MSPbots',
+            'description' => 'MSPbots public UptimeRobot monitors for app and flow services.',
+            'type' => 'uptimerobot',
+            'url' => 'https://stats.uptimerobot.com/dicrzoPzPa',
+            'public_key' => 'dicrzoPzPa',
+            'iframe_allowed' => true,
+        ],
+        [
             'id' => 'mimecast',
             'name' => 'Mimecast',
             'description' => 'Mimecast grids, email security, awareness, and support status.',
             'type' => 'statusio',
             'url' => 'https://status.mimecast.com/',
             'page_id' => '5d849b1c02e65b3ec45369d4',
+            'iframe_allowed' => true,
+        ],
+        [
+            'id' => 'nable',
+            'name' => 'N-able',
+            'description' => 'N-able SaaS products, support channels, and regional service status.',
+            'type' => 'uptime_com',
+            'url' => 'https://uptime.n-able.com/',
+            'api_base' => 'https://uptime.n-able.com',
+            'iframe_allowed' => true,
+        ],
+        [
+            'id' => 'openai',
+            'name' => 'OpenAI',
+            'description' => 'OpenAI API, ChatGPT, Codex, and platform service status.',
+            'type' => 'statuspage',
+            'url' => 'https://status.openai.com/',
+            'api_base' => 'https://status.openai.com',
             'iframe_allowed' => true,
         ],
         [
@@ -239,6 +302,12 @@ function fetch_provider(array $definition): array
             return fetch_google($definition);
         case 'microsoft':
             return fetch_microsoft($definition);
+        case 'uptime_com':
+            return fetch_uptime_com($definition);
+        case 'uptimerobot':
+            return fetch_uptimerobot($definition);
+        case 'aws_health':
+            return fetch_aws_health($definition);
         default:
             throw new RuntimeException('Unsupported provider type');
     }
@@ -719,6 +788,180 @@ function fetch_microsoft(array $definition): array
     ]);
 }
 
+function fetch_uptime_com(array $definition): array
+{
+    $data = fetch_json(rtrim($definition['api_base'], '/') . '/api/v1/public/dashboard/');
+    $items = $data['objects'] ?? [];
+    if (!is_array($items)) {
+        throw new RuntimeException('Uptime.com response missing objects');
+    }
+
+    $components = [];
+    $statusCandidates = ['operational'];
+    foreach ($items as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $status = map_uptime_com_status((int) ($item['status'] ?? -1));
+        $statusCandidates[] = $status;
+        $components[] = normalize_component(
+            (string) ($item['name'] ?? 'Service'),
+            $status,
+            null,
+            [
+                'id' => isset($item['id']) ? (string) $item['id'] : null,
+                'group' => $item['group'] ?? null,
+                'description' => clean_text($item['description'] ?? ''),
+            ]
+        );
+    }
+
+    $status = $components ? worst_status($statusCandidates, $components, [], []) : 'unknown';
+    return provider_payload($definition, $status, [
+        'last_updated' => null,
+        'components' => $components,
+        'incidents' => [],
+        'maintenance' => [],
+    ]);
+}
+
+function fetch_uptimerobot(array $definition): array
+{
+    $key = (string) ($definition['public_key'] ?? '');
+    if ($key === '') {
+        throw new RuntimeException('UptimeRobot public key is missing');
+    }
+
+    $data = fetch_json('https://stats.uptimerobot.com/api/getMonitorList/' . rawurlencode($key));
+    if (($data['status'] ?? '') !== 'ok') {
+        throw new RuntimeException('UptimeRobot response was not ok');
+    }
+
+    $monitors = $data['data'] ?? ($data['psp']['monitors'] ?? []);
+    if (!is_array($monitors)) {
+        throw new RuntimeException('UptimeRobot response missing monitors');
+    }
+
+    $components = [];
+    $incidents = [];
+    $statusCandidates = [];
+    foreach ($monitors as $monitor) {
+        if (!is_array($monitor)) {
+            continue;
+        }
+        $status = map_uptimerobot_status($monitor['statusClass'] ?? '');
+        $statusCandidates[] = $status;
+        $description = uptimerobot_monitor_description($monitor);
+        $components[] = normalize_component(
+            (string) ($monitor['name'] ?? 'Monitor'),
+            $status,
+            null,
+            [
+                'id' => isset($monitor['monitorId']) ? (string) $monitor['monitorId'] : null,
+                'group' => $monitor['groupName'] ?? null,
+                'description' => $description,
+            ]
+        );
+
+        if (severity_for_status($status) >= 2) {
+            $incidents[] = [
+                'id' => isset($monitor['monitorId']) ? (string) $monitor['monitorId'] : '',
+                'name' => (string) ($monitor['name'] ?? 'Monitor') . ' is ' . strtolower(status_label($status)),
+                'status' => status_label($status),
+                'impact' => status_label($status),
+                'severity' => severity_for_status($status),
+                'started_at' => null,
+                'updated_at' => null,
+                'body' => $description,
+                'components' => [(string) ($monitor['name'] ?? 'Monitor')],
+                'url' => $definition['url'],
+            ];
+        }
+    }
+
+    $counts = $data['statistics']['counts'] ?? [];
+    if (is_array($counts)) {
+        if ((int) ($counts['down'] ?? 0) > 0) {
+            $statusCandidates[] = 'major_outage';
+        }
+        if ((int) ($counts['paused'] ?? 0) > 0) {
+            $statusCandidates[] = 'informational';
+        }
+    }
+
+    $status = $components ? worst_status($statusCandidates ?: ['operational'], $components, $incidents, []) : 'unknown';
+    return provider_payload($definition, $status, [
+        'last_updated' => null,
+        'components' => $components,
+        'incidents' => $incidents,
+        'maintenance' => [],
+    ]);
+}
+
+function fetch_aws_health(array $definition): array
+{
+    $events = fetch_json($definition['api_url'] ?? 'https://health.aws.amazon.com/public/currentevents');
+    if (isset($events['events']) && is_array($events['events'])) {
+        $events = $events['events'];
+    }
+    if (!is_array($events)) {
+        throw new RuntimeException('AWS Health response missing events');
+    }
+
+    $components = [];
+    $incidents = [];
+    $statusCandidates = ['operational'];
+    foreach ($events as $event) {
+        if (!is_array($event)) {
+            continue;
+        }
+
+        $status = map_aws_health_status($event['status'] ?? '');
+        $statusCandidates[] = $status;
+        $latestLog = latest_aws_health_log($event['event_log'] ?? []);
+        $startedAt = aws_health_timestamp($event['date'] ?? null);
+        $updatedAt = aws_health_timestamp($latestLog['timestamp'] ?? null) ?? $startedAt;
+        $region = trim((string) ($event['region_name'] ?? ''));
+        $service = trim((string) ($event['service_name'] ?? 'AWS service'));
+        $componentName = $region === '' ? $service : $service . ' (' . $region . ')';
+        $children = aws_health_affected_components($event['affected_services'] ?? []);
+
+        $components[] = normalize_component(
+            $componentName,
+            $status,
+            $updatedAt,
+            [
+                'id' => $event['arn'] ?? ($event['service'] ?? null),
+                'group' => $region !== '' ? $region : null,
+                'description' => clean_text($event['summary'] ?? ''),
+                'children' => $children,
+            ]
+        );
+
+        $incidentComponents = array_values(array_filter(array_unique([$service, $region])));
+        $incidents[] = [
+            'id' => (string) ($event['arn'] ?? ($event['service'] ?? '')),
+            'name' => aws_health_event_name($event),
+            'status' => aws_health_status_label($event['status'] ?? ''),
+            'impact' => status_label($status),
+            'severity' => severity_for_status($status),
+            'started_at' => $startedAt,
+            'updated_at' => $updatedAt,
+            'body' => clean_text($latestLog['message'] ?? ($event['summary'] ?? '')),
+            'components' => $incidentComponents,
+            'url' => $definition['url'],
+        ];
+    }
+
+    $status = worst_status($statusCandidates, $components, $incidents, []);
+    return provider_payload($definition, $status, [
+        'last_updated' => most_recent_datetime($components, $incidents, []),
+        'components' => $components,
+        'incidents' => $incidents,
+        'maintenance' => [],
+    ]);
+}
+
 function provider_payload(array $definition, string $status, array $data): array
 {
     return [
@@ -783,11 +1026,36 @@ function fetch_json(string $url): array
     if (!$response['ok']) {
         throw new RuntimeException('HTTP ' . $response['status'] . ' from ' . $url);
     }
-    $data = json_decode($response['body'], true);
+    $data = json_decode(decode_json_body($response['body']), true);
     if (!is_array($data)) {
         throw new RuntimeException('Invalid JSON from ' . $url);
     }
     return $data;
+}
+
+function decode_json_body(string $body): string
+{
+    if (strncmp($body, "\xEF\xBB\xBF", 3) === 0) {
+        return substr($body, 3);
+    }
+
+    $sample = substr($body, 0, 200);
+    if (strncmp($body, "\xFF\xFE", 2) === 0 || strncmp($body, "\xFE\xFF", 2) === 0 || strpos($sample, "\0") !== false) {
+        if (function_exists('mb_convert_encoding')) {
+            $converted = @mb_convert_encoding($body, 'UTF-8', 'UTF-16');
+            if (is_string($converted) && $converted !== '') {
+                return $converted;
+            }
+        }
+        if (function_exists('iconv')) {
+            $converted = @iconv('UTF-16', 'UTF-8//IGNORE', $body);
+            if (is_string($converted) && $converted !== '') {
+                return $converted;
+            }
+        }
+    }
+
+    return $body;
 }
 
 function fetch_text(string $url): string
@@ -966,6 +1234,139 @@ function map_microsoft_status(string $status): string
         return 'degraded';
     }
     return 'unknown';
+}
+
+function map_uptime_com_status(int $status): string
+{
+    return [
+        0 => 'operational',
+        1 => 'degraded',
+        2 => 'partial_outage',
+        3 => 'major_outage',
+    ][$status] ?? 'unknown';
+}
+
+function map_uptimerobot_status($statusClass): string
+{
+    $statusClass = strtolower((string) $statusClass);
+    if (in_array($statusClass, ['success', 'up'], true)) {
+        return 'operational';
+    }
+    if (in_array($statusClass, ['warning', 'degraded'], true)) {
+        return 'degraded';
+    }
+    if (in_array($statusClass, ['danger', 'down', 'error'], true)) {
+        return 'major_outage';
+    }
+    if (in_array($statusClass, ['paused', 'secondary'], true)) {
+        return 'informational';
+    }
+    return 'unknown';
+}
+
+function map_aws_health_status($status): string
+{
+    $status = (int) $status;
+    if ($status === 0) {
+        return 'operational';
+    }
+    if ($status === 1) {
+        return 'degraded';
+    }
+    if ($status === 2) {
+        return 'partial_outage';
+    }
+    if ($status >= 3) {
+        return 'major_outage';
+    }
+    return 'unknown';
+}
+
+function aws_health_status_label($status): string
+{
+    return [
+        0 => 'Operational',
+        1 => 'Service impact',
+        2 => 'Service degradation',
+        3 => 'Service disruption',
+    ][(int) $status] ?? 'Unknown';
+}
+
+function aws_health_event_name(array $event): string
+{
+    $summary = trim((string) ($event['summary'] ?? 'AWS Health event'));
+    $region = trim((string) ($event['region_name'] ?? ''));
+    $name = aws_health_status_label($event['status'] ?? '') . ': ' . $summary;
+    return $region === '' ? $name : $name . ' (' . $region . ')';
+}
+
+function aws_health_timestamp($value): ?string
+{
+    if ($value === null || $value === '') {
+        return null;
+    }
+    if (is_numeric($value)) {
+        return gmdate('c', (int) $value);
+    }
+    $time = strtotime((string) $value);
+    return $time !== false ? gmdate('c', $time) : null;
+}
+
+function latest_aws_health_log($logs): array
+{
+    if (!is_array($logs)) {
+        return [];
+    }
+    $items = array_values(array_filter($logs, 'is_array'));
+    if (!$items) {
+        return [];
+    }
+    usort($items, static function (array $a, array $b): int {
+        return (int) ($b['timestamp'] ?? 0) <=> (int) ($a['timestamp'] ?? 0);
+    });
+    return $items[0];
+}
+
+function aws_health_affected_components($affected): array
+{
+    if (!is_array($affected)) {
+        return [];
+    }
+
+    $components = [];
+    foreach ($affected as $key => $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $components[] = normalize_component(
+            (string) ($item['service_name'] ?? $key),
+            map_aws_health_status($item['current'] ?? ($item['status'] ?? ($item['max'] ?? ''))),
+            null,
+            ['id' => (string) $key]
+        );
+    }
+    return $components;
+}
+
+function uptimerobot_monitor_description(array $monitor): string
+{
+    $parts = [];
+    if (!empty($monitor['type'])) {
+        $parts[] = 'Type: ' . $monitor['type'] . '.';
+    }
+    foreach ([
+        'Current uptime' => $monitor['ratio']['ratio'] ?? null,
+        '30d uptime' => $monitor['30dRatio']['ratio'] ?? null,
+        '90d uptime' => $monitor['90dRatio']['ratio'] ?? null,
+    ] as $label => $ratio) {
+        if ($ratio !== null && $ratio !== '') {
+            $parts[] = $label . ': ' . $ratio . '%.';
+        }
+    }
+    if (is_array($monitor['lastDowntime'] ?? null) && !empty($monitor['lastDowntime']['dateTime'])) {
+        $parts[] = 'Last downtime: ' . $monitor['lastDowntime']['dateTime'] . '.';
+    }
+    return clean_text(implode(' ', $parts));
 }
 
 function severity_for_status(string $status): int
